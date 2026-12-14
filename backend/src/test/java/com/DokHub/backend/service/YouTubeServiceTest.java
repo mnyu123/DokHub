@@ -1,6 +1,9 @@
 package com.DokHub.backend.service;
 
 import com.DokHub.backend.dto.YouTubeSearchResponse;
+import com.DokHub.backend.security.YouTubeLookupBudget;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import com.github.benmanes.caffeine.cache.Cache;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -25,10 +28,65 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 class YouTubeServiceTest {
 
     @Test
+    void publicLookupsRejectExcessWorkAndReleaseSlotsAfterFailure() throws Exception {
+        YouTubeLookupBudget budget = new YouTubeLookupBudget(8, 60);
+        CountDownLatch started = new CountDownLatch(2);
+        CompletableFuture<String> release = new CompletableFuture<>();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 2; i++) {
+                pool.submit(() -> budget.playlist(() -> {
+                    started.countDown();
+                    return release.join();
+                }));
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertEquals(HttpStatus.TOO_MANY_REQUESTS, assertThrows(ResponseStatusException.class,
+                    () -> budget.channel("other", () -> "unexpected")).getStatusCode());
+        } finally {
+            release.complete("done");
+            pool.shutdown();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+        }
+        for (int i = 0; i < 2; i++) {
+            assertThrows(IllegalStateException.class,
+                    () -> budget.playlist(() -> { throw new IllegalStateException(); }));
+        }
+        assertEquals("ok", budget.playlist(() -> "ok"));
+    }
+
+    @Test
+    void pageSizesShareCacheAndPublicLimitDoesNotConsumeReplayOrPlaylistBudget() {
+        RestTemplate template = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(template).build();
+        YouTubeService service = new YouTubeService(template, "test-key", new YouTubeLookupBudget(1, 1));
+        String video = """
+                {"id":{"videoId":"one"},"snippet":{"title":"first","publishedAt":"2026-01-01T00:00:00Z",
+                "thumbnails":{"default":{"url":"thumb"}}}}
+                """;
+        server.expect(requestTo("https://www.googleapis.com/youtube/v3/search?part=snippet&channelId=first&maxResults=25&order=date&type=video&key=test-key"))
+                .andRespond(withSuccess("{\"items\":[" + video + "," + video + "]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://www.googleapis.com/youtube/v3/search?part=snippet&channelId=UCzdsBMcTdToWM4S72p49Dew&maxResults=25&order=date&type=video&key=test-key"))
+                .andRespond(withSuccess("{\"items\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=list&maxResults=50&key=test-key"))
+                .andRespond(withSuccess("{\"items\":[]}", MediaType.APPLICATION_JSON));
+
+        assertEquals(1, service.getChannelVideosCached("first", 1).size());
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, assertThrows(ResponseStatusException.class,
+                () -> service.getChannelVideosCached("other", 25)).getStatusCode());
+        assertEquals(2, service.getChannelVideosCached("first", 25).size());
+        service.getChannelVideosCached("UCzdsBMcTdToWM4S72p49Dew", 25);
+        service.getPlaylistItemsCached("list", 1);
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, assertThrows(ResponseStatusException.class,
+                () -> service.getPlaylistItemsCached("another-list", 1)).getStatusCode());
+        server.verify();
+    }
+
+    @Test
     void overlappingChannelPagesOnlyFetchMissingThumbnails() {
         RestTemplate template = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.bindTo(template).build();
-        YouTubeService service = new YouTubeService(template, "test-key");
+        YouTubeService service = new YouTubeService(template, "test-key", new YouTubeLookupBudget(8, 60));
         server.expect(requestTo("https://www.googleapis.com/youtube/v3/channels?part=snippet&id=one&key=test-key"))
                 .andRespond(withSuccess("{\"items\":[{\"id\":\"one\",\"snippet\":{\"thumbnails\":{\"default\":{\"url\":\"first\"}}}}]}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://www.googleapis.com/youtube/v3/channels?part=snippet&id=two&key=test-key"))
@@ -52,7 +110,7 @@ class YouTubeServiceTest {
             assertTrue(release.await(5, TimeUnit.SECONDS));
             return response;
         });
-        YouTubeService service = new YouTubeService(template, "test-key");
+        YouTubeService service = new YouTubeService(template, "test-key", new YouTubeLookupBudget(8, 60));
         ExecutorService executor = Executors.newFixedThreadPool(8);
         try {
             List<CompletableFuture<Void>> requests = new ArrayList<>();
@@ -75,7 +133,7 @@ class YouTubeServiceTest {
         YouTubeSearchResponse response = new YouTubeSearchResponse();
         response.setItems(List.of());
         when(template.getForObject(anyString(), eq(YouTubeSearchResponse.class))).thenReturn(response);
-        YouTubeService service = new YouTubeService(template, "test-key");
+        YouTubeService service = new YouTubeService(template, "test-key", new YouTubeLookupBudget(500, 60));
         for (int index = 0; index < 500; index++) {
             service.getChannelVideosCached("channel-" + index, 25);
         }

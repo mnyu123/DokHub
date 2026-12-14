@@ -3,6 +3,7 @@ package com.DokHub.backend.service;
 import com.DokHub.backend.dto.VideoInfoDto;
 import com.DokHub.backend.dto.YouTubeChannelResponse;
 import com.DokHub.backend.dto.YouTubeSearchResponse;
+import com.DokHub.backend.security.YouTubeLookupBudget;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +29,7 @@ public class YouTubeService {
     private final List<String> apiKeys;
     private final AtomicInteger currentKeyIndex = new AtomicInteger(0);
     private final RestTemplate restTemplate;
+    private final YouTubeLookupBudget lookupBudget;
 
     // 로컬 캐시는 크기와 보관 시간을 제한합니다.
     private final Cache<String, List<VideoInfoDto>> recentVideosCache = Caffeine.newBuilder()
@@ -47,8 +49,10 @@ public class YouTubeService {
      * 생성자에서는 properties 파일에 설정된 API 키 문자열(콤마 구분)을 받아 List로 변환합니다.
      */
     public YouTubeService(RestTemplate restTemplate,
-                          @Value("${youtube.api.key}") String apiKeysStr) {
+                          @Value("${youtube.api.key}") String apiKeysStr,
+                          YouTubeLookupBudget lookupBudget) {
         this.restTemplate = restTemplate;
+        this.lookupBudget = lookupBudget;
         // 콤마로 구분된 API 키 문자열을 List로 변환 (공백제거)
         this.apiKeys = Arrays.stream(apiKeysStr.split(","))
                 .map(String::trim)
@@ -331,8 +335,10 @@ public class YouTubeService {
         }
 
         int clamped = Math.max(1, Math.min(maxResults, 25));
-        return channelVideosCache.get(channelId + ":" + clamped,
-                key -> fetchChannelVideosFromApi(channelId, clamped));
+        // Share one upstream result across all requested page sizes.
+        List<VideoInfoDto> items = channelVideosCache.get(channelId,
+                id -> lookupBudget.channel(id, () -> fetchChannelVideosFromApi(id, 25)));
+        return items.stream().limit(clamped).toList();
     }
 
     /**
@@ -341,11 +347,11 @@ public class YouTubeService {
     public List<VideoInfoDto> getPlaylistItems(String playlistId, int maxResults) {
         if (playlistId == null || playlistId.isBlank()) return Collections.emptyList();
         int clamped = Math.max(1, Math.min(maxResults, 50));
-        List<VideoInfoDto> items = playlistItemsCache.get(playlistId + ":" + clamped, key -> {
-            List<VideoInfoDto> fetchedItems = fetchPlaylistItems(playlistId, clamped);
+        List<VideoInfoDto> items = playlistItemsCache.get(playlistId, id -> {
+            List<VideoInfoDto> fetchedItems = lookupBudget.playlist(() -> fetchPlaylistItems(id, 50));
             return fetchedItems.isEmpty() ? null : fetchedItems;
         });
-        return items == null ? Collections.emptyList() : items;
+        return items == null ? Collections.emptyList() : items.stream().limit(clamped).toList();
     }
 
     private List<VideoInfoDto> fetchPlaylistItems(String playlistId, int clamped) {
