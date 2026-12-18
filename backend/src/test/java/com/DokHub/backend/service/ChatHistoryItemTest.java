@@ -8,6 +8,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ChatHistoryItemTest {
     @Test
+    void readsOnlyTheCurrentMessagesUrls() throws Exception {
+        String text = "{:cake:}";
+        ObjectMapper json = new ObjectMapper();
+        Map<String, String> images = Map.of("cake", "https://ssl.pstatic.net/cake.png");
+        String extras = json.writeValueAsString(Map.of("emojis", json.writeValueAsString(images)));
+        String raw = json.writeValueAsString(Map.of("extras", extras));
+        assertEquals(images, ChatHistoryItem.fromChat(text, raw).emojis());
+        assertEquals(images, ChatHistoryItem.fromChat(text, json.writeValueAsString(Map.of("emojis", images))).emojis());
+        for (String missing : new String[]{null, "{}", "{\"extras\":\"broken\"}", "{\"extras\":{\"emojis\":null}}"}) {
+            assertEquals(new ChatHistoryItem(text, Map.of()), ChatHistoryItem.fromChat(text, missing));
+        }
+    }
+
+    @Test
     void restoresOnlyReferencedTrustedEmojis() throws Exception {
         String text = "hello {:dogcakeWoo:}{:bad:}";
         String url = "https://ssl.pstatic.net/test.png";

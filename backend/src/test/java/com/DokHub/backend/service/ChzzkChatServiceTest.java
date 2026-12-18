@@ -1,5 +1,7 @@
 package com.DokHub.backend.service;
 
+import com.DokHub.backend.dto.ChatHistoryItem;
+import com.DokHub.backend.entity.ChatMessageEntity;
 import com.DokHub.backend.repository.ChatMessageRepository;
 import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.AfterEach;
@@ -7,7 +9,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import xyz.r2turntrue.chzzk4j.ChzzkClient;
+import xyz.r2turntrue.chzzk4j.chat.ChatMessage;
 import xyz.r2turntrue.chzzk4j.chat.ChzzkChat;
+import xyz.r2turntrue.chzzk4j.chat.event.ChatMessageEvent;
 import xyz.r2turntrue.chzzk4j.chat.event.ConnectionClosedEvent;
 
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +25,7 @@ import static org.mockito.Mockito.*;
 
 class ChzzkChatServiceTest {
 
+    private final ChatMessageRepository repository = mock(ChatMessageRepository.class);
     private ChzzkChatService service;
     private ChzzkClient client;
     private ChzzkChat chat;
@@ -30,7 +35,7 @@ class ChzzkChatServiceTest {
 
     @BeforeEach
     void configureService() throws Exception {
-        service = spy(new ChzzkChatService(mock(ChatMessageRepository.class)));
+        service = spy(new ChzzkChatService(repository));
         ReflectionTestUtils.setField(service, "chatEnabled", true);
         ReflectionTestUtils.setField(service, "apiClientId", "test");
         ReflectionTestUtils.setField(service, "apiSecret", "test");
@@ -50,6 +55,28 @@ class ChzzkChatServiceTest {
             closeHandler.set(invocation.getArgument(1));
             return null;
         }).when(chat).on(eq(ConnectionClosedEvent.class), any());
+    }
+
+    @Test
+    void savesOnlyChannelOwnersMessageWithItsEmojiUrl() {
+        AtomicReference<Consumer<ChatMessageEvent>> handler = new AtomicReference<>();
+        doAnswer(invocation -> {
+            handler.set(invocation.getArgument(1));
+            return null;
+        }).when(chat).on(eq(ChatMessageEvent.class), any());
+        service.updateChatConnection(true);
+        verify(chat, timeout(2000)).connectAsync();
+        ChatMessageEvent event = mock(ChatMessageEvent.class);
+        ChatMessage message = mock(ChatMessage.class);
+        when(event.getMessage()).thenReturn(message);
+        when(message.getContent()).thenReturn("{:cake:}");
+        when(message.getRawJson()).thenReturn("{\"extras\":{\"emojis\":{\"cake\":\"https://ssl.pstatic.net/a.png\"}}}");
+        when(message.getUserId()).thenReturn("other", "b68af124ae2f1743a1dcbf5e2ab41e0b");
+        handler.get().accept(event);
+        verifyNoInteractions(repository);
+        handler.get().accept(event);
+        verify(repository).save(argThat((ChatMessageEntity row) -> "https://ssl.pstatic.net/a.png".equals(
+                ChatHistoryItem.fromStorage(row.getContent(), row.getEmojis()).emojis().get("cake"))));
     }
 
     @AfterEach

@@ -33,8 +33,6 @@ import java.util.concurrent.TimeUnit;
 public class ChzzkChatService {
 
     private static final String CHANNEL_ID = "b68af124ae2f1743a1dcbf5e2ab41e0b";
-    private static final String TARGET_USER_NICKNAME = "독케익";
-    private static final String TARGET_USER_TEST = "쇼츠유입";
     private static final int MAX_HISTORY = 100;
 
     @Value("${chzzk.client.id:}")
@@ -126,21 +124,12 @@ public class ChzzkChatService {
                 return;
             }
             ChatMessage message = event.getMessage();
-            if (message.getProfile() == null) {
+            if (message == null || !CHANNEL_ID.equals(message.getUserId())) {
                 return;
             }
-
-            String nickname = message.getProfile().getNickname();
             String content = normalizeContent(message.getContent());
-            if (content.isEmpty()) {
-                return;
-            }
-
-            if (TARGET_USER_NICKNAME.equals(nickname)) {
+            if (!content.isEmpty()) {
                 saveMessage(ChatHistoryItem.fromChat(content, message.getRawJson()));
-                log.info("[CHAT] {}: {}", TARGET_USER_NICKNAME, content);
-            } else if (TARGET_USER_TEST.equals(nickname)) {
-                log.debug("[CHAT TEST] {}", content);
             }
         });
 
@@ -151,7 +140,7 @@ public class ChzzkChatService {
                 }
                 isChatConnected = false;
                 isChatConnecting = false;
-                log.warn("[DOKHUB] Chzzk 채팅 소켓 종료(code={}, reason={})", event.getCode(), event.getReason());
+                log.warn("[DOKHUB] Chzzk 채팅 소켓 종료(code={})", event.getCode());
                 scheduleReconnect(30);
             }
         });

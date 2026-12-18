@@ -46,20 +46,14 @@ const refreshCount  = ref(0);
 const refreshLimit  = 5;
 
 function splitMessages(rows) {
-  const images = new Map();
-  for (const row of rows) {
-    for (const [code, url] of Object.entries(row?.emojis || {})) {
-      if (typeof url === 'string' && /^https:\/\/[a-z0-9.-]+\.pstatic\.net\//i.test(url)) {
-        images.set('{:' + code + ':}', url);
-      }
-    }
-  }
-
-  // 이미지 주소가 저장되지 않은 이전 메시지도 같은 코드가 있으면 복원합니다.
   return rows.map(row => {
     const content = typeof row === 'string' ? row : row.content;
-    return content.split(/(\{:[^{}]{1,100}:\})/).filter(Boolean)
-      .map(text => ({ text, url: images.get(text) }));
+    return content.split(/(\{:[^{}]{1,100}:\})/).filter(Boolean).map(text => {
+      const code = text.startsWith('{:') && text.endsWith(':}') ? text.slice(2, -2) : '';
+      const url = code && row.emojis?.[code];
+      const trusted = typeof url === 'string' && /^https:\/\/[a-z0-9.-]+\.pstatic\.net\//i.test(url);
+      return { text, url: trusted ? url : null };
+    });
   });
 }
 
