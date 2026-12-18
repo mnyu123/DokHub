@@ -19,7 +19,7 @@
         <div class="chat-bubble whitespace-pre-wrap break-words">
           <template v-for="(part, index) in m" :key="index">
             <img v-if="part.url" :src="part.url" :alt="part.text" class="inline-block h-7 w-7 align-middle object-contain"
-                 referrerpolicy="no-referrer" loading="lazy" @error="retryEmoji(part)" />
+                 referrerpolicy="no-referrer" loading="lazy" @error="part.url = null" />
             <template v-else>{{ part.text }}</template>
           </template>
         </div>
@@ -39,18 +39,6 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import api from '@/api';
-import dokEmojiPaths from './dokEmojiPaths.json';
-
-// 치지직 공개 목록 /service/v1/emojis/dogcakeWoo 에서 확인한 구독 이모티콘 경로
-const emojiBase = 'https://nng-phinf.pstatic.net/glive/subscription/emoji/b68af124ae2f1743a1dcbf5e2ab41e0b/';
-const knownEmojis = new Map(Object.entries(dokEmojiPaths).map(([code, path]) => [
-  '{:' + code + ':}', emojiBase + path
-]));
-
-function retryEmoji(part) {
-  const fallback = knownEmojis.get(part.text);
-  part.url = fallback && fallback !== part.url ? fallback : null;
-}
 
 const messages      = ref([]);
 const loading       = ref(true);
@@ -58,20 +46,14 @@ const refreshCount  = ref(0);
 const refreshLimit  = 5;
 
 function splitMessages(rows) {
-  const images = new Map();
-  for (const row of rows) {
-    for (const [code, url] of Object.entries(row?.emojis || {})) {
-      if (typeof url === 'string' && /^https:\/\/[a-z0-9.-]+\.pstatic\.net\//i.test(url)) {
-        images.set('{:' + code + ':}', url);
-      }
-    }
-  }
-
-  // 이미지 주소가 저장되지 않은 이전 메시지도 같은 코드가 있으면 복원합니다.
   return rows.map(row => {
     const content = typeof row === 'string' ? row : row.content;
-    return content.split(/(\{:[^{}]{1,100}:\})/).filter(Boolean)
-      .map(text => ({ text, url: images.get(text) || knownEmojis.get(text) }));
+    return content.split(/(\{:[^{}]{1,100}:\})/).filter(Boolean).map(text => {
+      const code = text.startsWith('{:') && text.endsWith(':}') ? text.slice(2, -2) : '';
+      const url = code && row.emojis?.[code];
+      const trusted = typeof url === 'string' && /^https:\/\/[a-z0-9.-]+\.pstatic\.net\//i.test(url);
+      return { text, url: trusted ? url : null };
+    });
   });
 }
 

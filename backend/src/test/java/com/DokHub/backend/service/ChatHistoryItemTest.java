@@ -12,13 +12,11 @@ class ChatHistoryItemTest {
         String text = "hello {:dogcakeWoo:}{:bad:}";
         String url = "https://ssl.pstatic.net/test.png";
         ObjectMapper json = new ObjectMapper();
-        Map<String, ?> extras = Map.of("emojis", Map.of("dogcakeWoo", url, "unused", url, "bad", "https://other.invalid/a"));
-        for (Object value : new Object[]{extras, json.writeValueAsString(extras)}) {
-            ChatHistoryItem item = ChatHistoryItem.fromChat(text, json.writeValueAsString(Map.of("extras", value)));
-            assertEquals(Map.of("dogcakeWoo", url), item.emojis());
-            assertEquals(item, ChatHistoryItem.fromStorage(text, item.serializeEmojis()));
-        }
-        assertTrue(ChatHistoryItem.fromChat(text, "bad").emojis().isEmpty());
+        Map<String, String> emojis = Map.of("dogcakeWoo", url, "unused", url, "bad", "https://other.invalid/a");
+        ChatHistoryItem item = ChatHistoryItem.fromChat(text, json.valueToTree(Map.of("emojis", emojis)));
+        assertEquals(Map.of("dogcakeWoo", url), item.emojis());
+        assertEquals(item, ChatHistoryItem.fromStorage(text, item.serializeEmojis()));
+        assertTrue(ChatHistoryItem.fromChat(text, json.createObjectNode()).emojis().isEmpty());
         assertEquals(text, ChatHistoryItem.fromStorage(text, null).content());
     }
 }
