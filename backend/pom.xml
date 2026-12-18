@@ -75,9 +75,9 @@
 			<artifactId>jackson-databind</artifactId>
 		</dependency>
 		<dependency>
-			<groupId>io.socket</groupId>
-			<artifactId>socket.io-client</artifactId>
-			<version>1.0.2</version>
+			<groupId>io.github.R2turnTrue</groupId>
+			<artifactId>chzzk4j</artifactId>
+			<version>0.1.1</version>
 		</dependency>
 		<dependency>
 			<groupId>com.squareup.okhttp3</groupId>

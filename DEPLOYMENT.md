@@ -22,7 +22,8 @@
 - `YOUTUBE_API_KEY`
 - `CHZZK_CLIENT_ID`
 - `CHZZK_CLIENT_SECRET`
-- `CHZZK_CHAT_ACCESS_TOKEN` — 독케익 채널 계정이 채팅 메시지 조회를 승인한 OAuth 사용자 토큰. 서버 비밀값으로만 설정합니다. 토큰이 없거나 만료되면 새 채팅 수집이 중단됩니다. 만료 전 외부에서 갱신해 설정을 교체하고 재시작하세요.
+- `CHZZK_NID_AUT`
+- `CHZZK_NID_SES`
 - `CHZZK_LIVE_ENABLED=true`
 - `CHZZK_CHAT_ENABLED=true`
 - `ADMIN_API_KEY`: 충분히 긴 임의 문자열

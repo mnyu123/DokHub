@@ -1,114 +1,145 @@
 package com.DokHub.backend.service;
 
+import com.DokHub.backend.dto.ChatHistoryItem;
 import com.DokHub.backend.entity.ChatMessageEntity;
 import com.DokHub.backend.repository.ChatMessageRepository;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.socket.client.Socket;
-import io.socket.emitter.Emitter;
+import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.web.client.RestTemplate;
+import xyz.r2turntrue.chzzk4j.ChzzkClient;
+import xyz.r2turntrue.chzzk4j.chat.ChatMessage;
+import xyz.r2turntrue.chzzk4j.chat.ChzzkChat;
+import xyz.r2turntrue.chzzk4j.chat.event.ChatMessageEvent;
+import xyz.r2turntrue.chzzk4j.chat.event.ConnectionClosedEvent;
 
-import java.net.URI;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
 class ChzzkChatServiceTest {
-    private static final String API = "https://openapi.chzzk.naver.com/open/v1/sessions";
-    private static final String CHANNEL = "b68af124ae2f1743a1dcbf5e2ab41e0b";
+
     private final ChatMessageRepository repository = mock(ChatMessageRepository.class);
-    private final Socket socket = mock(Socket.class);
-    private final Map<String, Emitter.Listener> listeners = new ConcurrentHashMap<>();
-    private final ObjectMapper json = new ObjectMapper();
-    private final RestTemplate http = new RestTemplate();
-    private final MockRestServiceServer server = MockRestServiceServer.bindTo(http).build();
-    private final ChzzkChatService service = spy(new ChzzkChatService(repository, http, json));
+    private ChzzkChatService service;
+    private ChzzkClient client;
+    private ChzzkChat chat;
+    private OkHttpClient httpClient;
+    private CompletableFuture<Void> connection;
+    private final AtomicReference<Consumer<ConnectionClosedEvent>> closeHandler = new AtomicReference<>();
 
     @BeforeEach
-    void configure() {
+    void configureService() throws Exception {
+        service = spy(new ChzzkChatService(repository));
         ReflectionTestUtils.setField(service, "chatEnabled", true);
-        ReflectionTestUtils.setField(service, "accessToken", "test");
-        doReturn(socket).when(service).createSocket(any(URI.class));
-        doAnswer(call -> {
-            listeners.put(call.getArgument(0), call.getArgument(1));
-            return socket;
-        }).when(socket).on(anyString(), any(Emitter.Listener.class));
+        ReflectionTestUtils.setField(service, "apiClientId", "test");
+        ReflectionTestUtils.setField(service, "apiSecret", "test");
+        ReflectionTestUtils.setField(service, "nidAut", "test");
+        ReflectionTestUtils.setField(service, "nidSes", "test");
+        client = mock(ChzzkClient.class);
+        chat = mock(ChzzkChat.class);
+        httpClient = mock(OkHttpClient.class, RETURNS_DEEP_STUBS);
+        connection = new CompletableFuture<>();
+        when(client.getHttpClient()).thenReturn(httpClient);
+        when(client.loginAsync()).thenReturn(CompletableFuture.completedFuture(null));
+        when(chat.connectAsync()).thenReturn(connection);
+        when(chat.closeAsync()).thenReturn(CompletableFuture.completedFuture(null));
+        doReturn(client).when(service).createChatClient(anyString(), anyString());
+        doReturn(chat).when(service).createChatSession(client);
+        doAnswer(invocation -> {
+            closeHandler.set(invocation.getArgument(1));
+            return null;
+        }).when(chat).on(eq(ConnectionClosedEvent.class), any());
+    }
+
+    @Test
+    void savesOnlyChannelOwnersMessageWithItsEmojiUrl() {
+        AtomicReference<Consumer<ChatMessageEvent>> handler = new AtomicReference<>();
+        doAnswer(invocation -> {
+            handler.set(invocation.getArgument(1));
+            return null;
+        }).when(chat).on(eq(ChatMessageEvent.class), any());
+        service.updateChatConnection(true);
+        verify(chat, timeout(2000)).connectAsync();
+        ChatMessageEvent event = mock(ChatMessageEvent.class);
+        ChatMessage message = mock(ChatMessage.class);
+        when(event.getMessage()).thenReturn(message);
+        when(message.getContent()).thenReturn("{:cake:}");
+        when(message.getRawJson()).thenReturn("{\"extras\":{\"emojis\":{\"cake\":\"https://ssl.pstatic.net/a.png\"}}}");
+        when(message.getUserId()).thenReturn("other", "b68af124ae2f1743a1dcbf5e2ab41e0b");
+        handler.get().accept(event);
+        verifyNoInteractions(repository);
+        handler.get().accept(event);
+        verify(repository).save(argThat((ChatMessageEntity row) -> "https://ssl.pstatic.net/a.png".equals(
+                ChatHistoryItem.fromStorage(row.getContent(), row.getEmojis()).emojis().get("cake"))));
     }
 
     @AfterEach
-    void close() {
+    void shutdownService() {
         service.shutdown();
-    }
-
-    private void expectSession() {
-        server.expect(requestTo(API + "/auth")).andExpect(header("Authorization", "Bearer test"))
-                .andRespond(withSuccess("""
-                    {"content":{"url":"https://ssio08.nchat.naver.com:443?auth=test"}}
-                    """, MediaType.APPLICATION_JSON));
+        connection.complete(null);
     }
 
     @Test
-    void subscribesOnceAndStoresOnlyTheBroadcastersOwnEvent() throws Exception {
-        expectSession();
-        server.expect(requestTo(API + "/events/subscribe/chat?sessionKey=test"))
-                .andExpect(method(HttpMethod.POST)).andExpect(header("Authorization", "Bearer test"))
-                .andRespond(withSuccess());
+    void hungCloseReleasesResourcesOnce() {
+        CompletableFuture<Void> closing = new CompletableFuture<>();
+        when(chat.closeAsync()).thenReturn(closing);
         service.updateChatConnection(true);
-        verify(socket, timeout(3000)).connect();
-        for (int i = 0; i < 2; i++) {
-            listeners.get("SYSTEM").call(json.createObjectNode().put("type", "connected")
-                    .set("data", json.createObjectNode().put("sessionKey", "test")).toString());
-        }
-        server.verify(java.time.Duration.ofSeconds(3));
-        listeners.get("SYSTEM").call(json.writeValueAsString(Map.of("type", "subscribed",
-                "data", Map.of("eventType", "CHAT", "channelId", CHANNEL))));
-        String url = "https://ssl.pstatic.net/emoji.png";
-        for (String sender : new String[]{"viewer", CHANNEL}) {
-            listeners.get("CHAT").call(json.writeValueAsString(Map.of("channelId", CHANNEL,
-                    "senderChannelId", sender, "content", "{:example:}", "emojis", Map.of("example", url))));
-        }
-        ArgumentCaptor<ChatMessageEntity> saved = ArgumentCaptor.forClass(ChatMessageEntity.class);
-        verify(repository).save(saved.capture());
-        assertEquals(url, json.readTree(saved.getValue().getEmojis()).path("example").asText());
-        listeners.get("SYSTEM").call("{\"type\":\"revoked\"}");
-        verify(socket).off();
-        verify(socket).disconnect();
-        assertNull(ReflectionTestUtils.getField(service, "reconnectTask"));
-    }
-
-    @Test
-    void disconnectRetriesOnceAndOfflineCancelsRetry() {
-        expectSession();
-        service.updateChatConnection(true);
-        verify(socket, timeout(3000)).connect();
-        listeners.get(Socket.EVENT_DISCONNECT).call();
-        ScheduledFuture<?> retry = (ScheduledFuture<?>) ReflectionTestUtils.getField(service, "reconnectTask");
-        assertNotNull(retry);
-        listeners.get(Socket.EVENT_DISCONNECT).call();
-        service.updateChatConnection(true);
-        assertSame(retry, ReflectionTestUtils.getField(service, "reconnectTask"));
+        verify(chat, timeout(2000)).connectAsync();
         service.updateChatConnection(false);
-        assertTrue(retry.isCancelled());
-        verify(socket).disconnect();
+        verify(httpClient.dispatcher().executorService(), timeout(7500)).shutdown();
+        assertTrue(closing.isCompletedExceptionally());
+        verify(httpClient.connectionPool()).evictAll();
+        verify(httpClient.dispatcher().executorService()).shutdown();
     }
 
     @Test
-    void missingTokenDoesNotStartChat() {
-        ReflectionTestUtils.setField(service, "accessToken", "");
+    void livePollingDoesNotReplacePendingConnectionAndClosingReleasesClient() throws Exception {
         service.updateChatConnection(true);
+        verify(chat, timeout(2000)).connectAsync();
+        for (int index = 0; index < 20; index++) {
+            service.updateChatConnection(true);
+        }
+        verify(service, times(1)).createChatClient(anyString(), anyString());
+        service.updateChatConnection(false);
+        verify(chat).closeAsync();
+        verify(httpClient.dispatcher()).cancelAll();
+        verify(httpClient.connectionPool()).evictAll();
+        verify(httpClient.dispatcher().executorService()).shutdown();
+    }
+
+    @Test
+    void duplicateCloseEventsQueueOneRetryAndOfflineCancelsIt() {
+        service.updateChatConnection(true);
+        verify(chat, timeout(2000)).connectAsync();
+        ConnectionClosedEvent event = mock(ConnectionClosedEvent.class);
+        when(event.getCode()).thenReturn(4003);
+        closeHandler.get().accept(event);
+        ScheduledFuture<?> firstRetry = (ScheduledFuture<?>) ReflectionTestUtils.getField(service, "reconnectTask");
+        assertNotNull(firstRetry);
+        closeHandler.get().accept(event);
+        service.updateChatConnection(true);
+        assertSame(firstRetry, ReflectionTestUtils.getField(service, "reconnectTask"));
+        service.updateChatConnection(false);
+        assertTrue(firstRetry.isCancelled());
+        closeHandler.get().accept(event);
         assertNull(ReflectionTestUtils.getField(service, "reconnectTask"));
-        verifyNoInteractions(socket);
+    }
+
+    @Test
+    void asynchronousFailureReleasesClientAndSchedulesOneRetry() {
+        service.updateChatConnection(true);
+        verify(chat, timeout(2000)).connectAsync();
+        service.updateChatConnection(true);
+        connection.completeExceptionally(new IllegalStateException("Test connection failure"));
+        verify(httpClient.dispatcher()).cancelAll();
+        assertNotNull(ReflectionTestUtils.getField(service, "reconnectTask"));
+        service.updateChatConnection(false);
+        assertNull(ReflectionTestUtils.getField(service, "reconnectTask"));
     }
 }

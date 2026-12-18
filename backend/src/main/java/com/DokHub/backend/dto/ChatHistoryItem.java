@@ -11,8 +11,24 @@ import java.util.Map;
 public record ChatHistoryItem(String content, Map<String, String> emojis) {
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    public static ChatHistoryItem fromChat(String content, JsonNode event) {
-        return parse(content, event.path("emojis"));
+    public static ChatHistoryItem fromChat(String content, String rawJson) {
+        if (rawJson == null || !content.contains("{:")) {
+            return new ChatHistoryItem(content, Map.of());
+        }
+        try {
+            JsonNode message = JSON.readTree(rawJson);
+            JsonNode emojis = message.path("emojis");
+            if (!emojis.isObject() && !emojis.isTextual()) {
+                emojis = readObject(message.path("extras")).path("emojis");
+            }
+            return parse(content, readObject(emojis));
+        } catch (JsonProcessingException | IllegalArgumentException ignored) {
+            return new ChatHistoryItem(content, Map.of());
+        }
+    }
+
+    private static JsonNode readObject(JsonNode value) throws JsonProcessingException {
+        return value.isTextual() ? JSON.readTree(value.asText()) : value;
     }
 
     public static ChatHistoryItem fromStorage(String content, String emojis) {
