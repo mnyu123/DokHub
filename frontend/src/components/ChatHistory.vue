@@ -16,7 +16,13 @@
     <div v-else class="flex flex-col gap-3 max-h-96 overflow-y-auto">
       <div v-for="(m,i) in messages" :key="i" class="chat chat-start">
         <div class="chat-header">독케익</div>
-        <div class="chat-bubble whitespace-pre-wrap break-words">{{ m }}</div>
+        <div class="chat-bubble whitespace-pre-wrap break-words">
+          <template v-for="(part, index) in m" :key="index">
+            <img v-if="part.url" :src="part.url" :alt="part.text" class="inline-block h-7 w-7 align-middle object-contain"
+                 referrerpolicy="no-referrer" loading="lazy" @error="part.url = null" />
+            <template v-else>{{ part.text }}</template>
+          </template>
+        </div>
       </div>
 
       <!-- 안내 -->
@@ -39,11 +45,29 @@ const loading       = ref(true);
 const refreshCount  = ref(0);
 const refreshLimit  = 5;
 
+function splitMessages(rows) {
+  const images = new Map();
+  for (const row of rows) {
+    for (const [code, url] of Object.entries(row?.emojis || {})) {
+      if (typeof url === 'string' && /^https:\/\/[a-z0-9.-]+\.pstatic\.net\//i.test(url)) {
+        images.set('{:' + code + ':}', url);
+      }
+    }
+  }
+
+  // 이미지 주소가 저장되지 않은 이전 메시지도 같은 코드가 있으면 복원합니다.
+  return rows.map(row => {
+    const content = typeof row === 'string' ? row : row.content;
+    return content.split(/(\{:[^{}]{1,100}:\})/).filter(Boolean)
+      .map(text => ({ text, url: images.get(text) }));
+  });
+}
+
 async function fetchChat(){
   loading.value = true;
   try{
-    const { data } = await api.get('/api/chat/history');
-    messages.value = Array.isArray(data) ? data : [];
+    const { data } = await api.get('/api/chat/history', { params: { includeEmojis: true } });
+    messages.value = Array.isArray(data) ? splitMessages(data) : [];
   }catch(e){ console.error(e);}
   finally{ loading.value=false; }
 }

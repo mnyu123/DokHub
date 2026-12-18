@@ -7,9 +7,7 @@ import com.DokHub.backend.repository.ChannelRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -27,27 +25,11 @@ public class ChannelService {
     /**
      * 페이징 + 배치 썸네일 호출 적용
      */
-    @Transactional
     public List<ChannelDto> getChannelsPaged(String category, int page, int size) {
-        // 0) DB에서 페이지 단위로 채널 조회 (최신 업로드 내림차순)
+        // 1) DB에서 페이지 단위로 채널 조회 (최신 업로드 내림차순)
         Page<ChannelEntity> entityPage = channelRepository
                 .findByCategoryIgnoreCaseOrderByLatestUploadDesc(category, PageRequest.of(page, size));
         List<ChannelEntity> entities = entityPage.getContent();
-
-        // 1) latestUpload == null 인 채널만 모아서 업데이트(2025-06-15 추가)
-        List<ChannelEntity> toUpdate = entities.stream()
-                .filter(ent -> ent.getLatestUpload() == null)
-                .peek(ent -> {
-                    List<VideoInfoDto> vids = youTubeService.getRecentVideosCached(ent.getChannelId());
-                    if (!vids.isEmpty()) {
-                        ent.setLatestUpload(vids.get(0).getPublishedAt());
-                    }
-                })
-                .filter(ent -> ent.getLatestUpload() != null)
-                .collect(Collectors.toList());
-        if (!toUpdate.isEmpty()) {
-            channelRepository.saveAll(toUpdate);
-        }
 
         // 2) 배치로 썸네일 한 번에 가져오기 (YouTube API 호출 1회)
         List<String> channelIds = entities.stream()
@@ -62,6 +44,12 @@ public class ChannelService {
         return entities.stream()
                 .map(ent -> {
                     List<VideoInfoDto> recentVideos = youTubeService.getRecentVideosCached(ent.getChannelId());
+                    if (!"clip".equalsIgnoreCase(category) && !"stclip".equalsIgnoreCase(category)) {
+                        recentVideos = recentVideos.stream().limit(3).toList();
+                    }
+                    if (ent.getLatestUpload() == null && !recentVideos.isEmpty()) {
+                        channelRepository.fillMissingUpload(ent.getId(), recentVideos.get(0).getPublishedAt());
+                    }
                     String thumbnail = thumbnailMap.getOrDefault(ent.getChannelId(), "");
                     return new ChannelDto(
                             ent.getCategory(),

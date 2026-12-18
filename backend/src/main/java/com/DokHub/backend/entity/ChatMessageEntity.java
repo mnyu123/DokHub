@@ -24,6 +24,9 @@ public class ChatMessageEntity {
     @Column(length = 500)
     private String content;
 
+    @Column(columnDefinition = "TEXT")
+    private String emojis;
+
     @Column(name = "message_time")
     private Long messageTime;
 
