@@ -19,7 +19,7 @@
         <div class="chat-bubble whitespace-pre-wrap break-words">
           <template v-for="(part, index) in m" :key="index">
             <img v-if="part.url" :src="part.url" :alt="part.text" class="inline-block h-7 w-7 align-middle object-contain"
-                 referrerpolicy="no-referrer" loading="lazy" @error="part.url = null" />
+                 referrerpolicy="no-referrer" loading="lazy" @error="retryEmoji(part)" />
             <template v-else>{{ part.text }}</template>
           </template>
         </div>
@@ -39,6 +39,18 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import api from '@/api';
+import dokEmojiPaths from './dokEmojiPaths.json';
+
+// 치지직 공개 목록 /service/v1/emojis/dogcakeWoo 에서 확인한 구독 이모티콘 경로
+const emojiBase = 'https://nng-phinf.pstatic.net/glive/subscription/emoji/b68af124ae2f1743a1dcbf5e2ab41e0b/';
+const knownEmojis = new Map(Object.entries(dokEmojiPaths).map(([code, path]) => [
+  '{:' + code + ':}', emojiBase + path
+]));
+
+function retryEmoji(part) {
+  const fallback = knownEmojis.get(part.text);
+  part.url = fallback && fallback !== part.url ? fallback : null;
+}
 
 const messages      = ref([]);
 const loading       = ref(true);
@@ -59,7 +71,7 @@ function splitMessages(rows) {
   return rows.map(row => {
     const content = typeof row === 'string' ? row : row.content;
     return content.split(/(\{:[^{}]{1,100}:\})/).filter(Boolean)
-      .map(text => ({ text, url: images.get(text) }));
+      .map(text => ({ text, url: images.get(text) || knownEmojis.get(text) }));
   });
 }
 
