@@ -28,6 +28,51 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 class YouTubeServiceTest {
 
     @Test
+    void latestFiveClipsShareOneSearch() {
+        RestTemplate template = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(template).build();
+        YouTubeService service = new YouTubeService(template, "test-key", new YouTubeLookupBudget(8, 60));
+        server.expect(requestTo("https://www.googleapis.com/youtube/v3/search?part=snippet&channelId=clip&maxResults=5&order=date&type=video&key=test-key"))
+                .andRespond(withSuccess("{\"items\":[]}", MediaType.APPLICATION_JSON));
+        service.getRecentVideosCached("clip");
+        service.getRecentVideosCached("clip");
+        server.verify();
+    }
+
+    @Test
+    void transientFailureDoesNotReplaceSixHourSearchResults() {
+        RestTemplate template = mock(RestTemplate.class);
+        YouTubeSearchResponse empty = new YouTubeSearchResponse();
+        empty.setItems(List.of());
+        when(template.getForObject(anyString(), eq(YouTubeSearchResponse.class)))
+                .thenThrow(new org.springframework.web.client.ResourceAccessException("timeout"))
+                .thenThrow(new org.springframework.web.client.ResourceAccessException("timeout"))
+                .thenReturn(empty);
+        YouTubeService service = new YouTubeService(template, "test-key", new YouTubeLookupBudget(8, 60));
+        service.getRecentVideos("first");
+        service.getChannelVideos("second", 25);
+        service.getRecentVideos("first");
+        assertThrows(ResponseStatusException.class, () -> service.getSummaryVideos("second"));
+        verify(template, times(2)).getForObject(anyString(), eq(YouTubeSearchResponse.class));
+        ((Cache<?, ?>) ReflectionTestUtils.getField(service, "failedSearches")).invalidateAll();
+        for (int i = 0; i < 2; i++) {
+            service.getRecentVideos("first");
+            service.getChannelVideos("second", 25);
+        }
+        verify(template, times(4)).getForObject(anyString(), eq(YouTubeSearchResponse.class));
+    }
+
+    @Test
+    void summaryHasIndependentBoundedBudget() {
+        YouTubeLookupBudget budget = new YouTubeLookupBudget(1, 1);
+        for (int i = 0; i < 60; i++) {
+            assertEquals("ok", budget.summary(() -> "ok"));
+        }
+        assertThrows(ResponseStatusException.class, () -> budget.summary(() -> "unexpected"));
+        assertEquals("ok", budget.channel("public", () -> "ok"));
+    }
+
+    @Test
     void publicLookupsRejectExcessWorkAndReleaseSlotsAfterFailure() throws Exception {
         YouTubeLookupBudget budget = new YouTubeLookupBudget(8, 60);
         CountDownLatch started = new CountDownLatch(2);

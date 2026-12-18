@@ -1,5 +1,6 @@
 package com.DokHub.backend.service;
 
+import com.DokHub.backend.dto.ChatHistoryItem;
 import com.DokHub.backend.entity.ChatMessageEntity;
 import com.DokHub.backend.repository.ChatMessageRepository;
 import jakarta.annotation.PostConstruct;
@@ -48,7 +49,7 @@ public class ChzzkChatService {
     private boolean chatEnabled;
 
     private final ChatMessageRepository chatMessageRepository;
-    private final List<String> inMemoryHistory = new CopyOnWriteArrayList<>();
+    private final List<ChatHistoryItem> inMemoryHistory = new CopyOnWriteArrayList<>();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
     private volatile boolean isChatConnected;
@@ -110,7 +111,7 @@ public class ChzzkChatService {
         currentChat.on(ConnectEvent.class, event -> {
             synchronized (this) {
                 if (currentChat != chat || !liveRequested || shuttingDown) {
-                    currentChat.closeAsync();
+                    currentChat.closeAsync().orTimeout(5, TimeUnit.SECONDS);
                     return;
                 }
                 isChatConnected = true;
@@ -136,7 +137,7 @@ public class ChzzkChatService {
             }
 
             if (TARGET_USER_NICKNAME.equals(nickname)) {
-                saveMessage(content);
+                saveMessage(ChatHistoryItem.fromChat(content, message.getRawJson()));
                 log.info("[CHAT] {}: {}", TARGET_USER_NICKNAME, content);
             } else if (TARGET_USER_TEST.equals(nickname)) {
                 log.debug("[CHAT TEST] {}", content);
@@ -156,15 +157,16 @@ public class ChzzkChatService {
         });
     }
 
-    private void saveMessage(String content) {
-        inMemoryHistory.add(content);
+    private void saveMessage(ChatHistoryItem item) {
+        inMemoryHistory.add(item);
         while (inMemoryHistory.size() > MAX_HISTORY) {
             inMemoryHistory.remove(0);
         }
 
         try {
             ChatMessageEntity entity = new ChatMessageEntity();
-            entity.setContent(content);
+            entity.setContent(item.content());
+            entity.setEmojis(item.serializeEmojis());
             entity.setMessageTime(System.currentTimeMillis());
             entity.setSenderChannelId(CHANNEL_ID);
             chatMessageRepository.save(entity);
@@ -173,11 +175,11 @@ public class ChzzkChatService {
         }
     }
 
-    public List<String> getChatHistory() {
+    public List<ChatHistoryItem> getChatHistory() {
         try {
-            List<String> result = new ArrayList<>(chatMessageRepository.findTop100ByOrderByMessageTimeDesc().stream()
-                    .map(ChatMessageEntity::getContent)
-                    .filter(content -> content != null && !content.isBlank())
+            List<ChatHistoryItem> result = new ArrayList<>(chatMessageRepository.findTop100ByOrderByMessageTimeDesc().stream()
+                    .filter(row -> row.getContent() != null && !row.getContent().isBlank())
+                    .map(row -> ChatHistoryItem.fromStorage(row.getContent(), row.getEmojis()))
                     .toList());
             Collections.reverse(result);
             return result;
@@ -246,7 +248,8 @@ public class ChzzkChatService {
         isChatConnecting = false;
         if (previousChat != null) {
             try {
-                previousChat.closeAsync().whenComplete((ignored, failure) -> releaseClient(previousClient));
+                previousChat.closeAsync().orTimeout(5, TimeUnit.SECONDS)
+                        .whenComplete((ignored, failure) -> releaseClient(previousClient));
                 return;
             } catch (RuntimeException exception) {
                 log.debug("[DOKHUB] Chzzk 채팅 종료 중 오류", exception);

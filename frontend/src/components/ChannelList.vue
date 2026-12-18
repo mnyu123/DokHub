@@ -5,6 +5,9 @@
       <span class="loading loading-spinner loading-lg"></span>
     </div>
 
+    <div v-else-if="selectedTab === 'clip' && firstError" class="text-center">
+      <button class="btn btn-sm" @click="$emit('retry')">클립 다시 불러오기</button>
+    </div>
     <div v-else>
       <!-- 페이지네이션 시 스크롤 기준점 -->
        <div ref="gridTopRef" class="h-0"></div>
@@ -120,18 +123,25 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, nextTick } from 'vue'
+import { CHANNEL_BATCH_SIZE, dokFirst, newestFirst } from './clipRanking'
+import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import api from '@/api'
 import defaultImg from '@/assets/default_thumbnail.svg'
 import YouTubeAttribution from './YouTubeAttribution.vue'
 
+defineEmits(['retry'])
 const props = defineProps({
+  firstChannels: Array,
+  firstLoading: Boolean,
+  firstError: Boolean,
   selectedTab: { type: String, required: true },
   excludedVideoIds: { type: Array, default: () => [] }
 })
 
 const REPLAY_CHANNEL_ID = 'UCzdsBMcTdToWM4S72p49Dew'
-const CHANNEL_BATCH_SIZE = 12
+const controller = new AbortController()
+const signal = controller.signal
+onBeforeUnmount(() => controller.abort())
 const CLIPS_PER_PAGE = 12
 
 const gridTopRef = ref(null)
@@ -146,6 +156,8 @@ const channelVideosUrl = `https://www.youtube.com/channel/${REPLAY_CHANNEL_ID}/v
 const isGridMode = computed(() => props.selectedTab !== 'replay')
 const excludedSet = computed(() => new Set(props.excludedVideoIds))
 
+// 이미 본 페이지의 순서는 다음 채널 묶음을 받아도 유지합니다.
+const fixedIds = ref([])
 const allClips = computed(() => {
   const unique = new Map()
   allChannels.value.forEach(channel => {
@@ -159,7 +171,13 @@ const allClips = computed(() => {
       })
     })
   })
-  return [...unique.values()].sort((a, b) => new Date(b.publishedAt) - new Date(a.publishedAt))
+  const fixed = []
+  for (const id of fixedIds.value) {
+    if (unique.has(id)) fixed.push(unique.get(id))
+    unique.delete(id)
+  }
+  const rank = ['clip', 'stclip'].includes(props.selectedTab) ? dokFirst : newestFirst
+  return fixed.concat([...unique.values()].sort(rank))
 })
 
 const displayedClips = computed(() => {
@@ -178,17 +196,24 @@ const isPrevDisabled = computed(() => clipPage.value <= 0)
 const isNextDisabled = computed(() => !hasLoadedNextClipPage.value && !hasMoreChannelPages.value)
 
 async function fetchTotalCount() {
-  const { data } = await api.get(`/api/channels/${props.selectedTab}/totalCount`)
+  const { data } = await api.get(`/api/channels/${props.selectedTab}/totalCount`, { signal })
   totalCount.value = Number(data) || 0
 }
 
 async function fetchChannelPage(page, append = false) {
   const { data } = await api.get(`/api/channels/${props.selectedTab}`, {
-    params: { page, size: CHANNEL_BATCH_SIZE }
+    signal, params: { page, size: CHANNEL_BATCH_SIZE }
   })
   const channels = Array.isArray(data) ? data : []
   allChannels.value = append ? [...allChannels.value, ...channels] : channels
   loadedChannelPage.value = page
+}
+
+async function fillPage(page) {
+  const target = (page + 1) * CLIPS_PER_PAGE
+  while (!signal.aborted && allClips.value.length < target && hasMoreChannelPages.value) {
+    await fetchChannelPage(loadedChannelPage.value + 1, true)
+  }
 }
 
 async function loadChannelData() {
@@ -198,10 +223,16 @@ async function loadChannelData() {
       await fetchReplayChannelVideos()
       return
     }
-    await Promise.all([fetchTotalCount(), fetchChannelPage(0)])
+    if (props.selectedTab === 'clip') {
+      if (props.firstError) return
+      allChannels.value = props.firstChannels
+      await fetchTotalCount()
+    } else {
+      await Promise.all([fetchTotalCount(), fetchChannelPage(0)])
+    }
+    await fillPage(0)
   } catch (error) {
-    console.error('loadChannelData error:', error)
-    allChannels.value = []
+    if (!signal.aborted) console.error('loadChannelData error:', error)
   } finally {
     loading.value = false
   }
@@ -216,9 +247,11 @@ async function nextPage() {
   if (loading.value) return
   loading.value = true
   try {
-    while (!hasLoadedNextClipPage.value && hasMoreChannelPages.value) {
-      await fetchChannelPage(loadedChannelPage.value + 1, true)
+    const end = (clipPage.value + 1) * CLIPS_PER_PAGE
+    if (end > fixedIds.value.length) {
+      fixedIds.value = allClips.value.slice(0, end).map(clip => clip.videoId)
     }
+    await fillPage(clipPage.value + 1)
     if (hasLoadedNextClipPage.value) clipPage.value++
   } catch (error) {
     console.error('nextPage error:', error)
@@ -239,7 +272,7 @@ function getHighRes(url) {
 
 async function fetchReplayChannelVideos() {
   const { data } = await api.get(`/api/channel-videos/${REPLAY_CHANNEL_ID}`, {
-    params: { maxResults: 25 }
+    signal, params: { maxResults: 25 }
   })
   replayItems.value = Array.isArray(data) ? data : []
 }
@@ -258,9 +291,8 @@ async function trackVideoClick(item, category) {
   }
 }
 
-watch(() => props.excludedVideoIds, () => {
-  clipPage.value = 0
-})
-
-onMounted(loadChannelData)
+watch(() => props.selectedTab === 'clip' && props.firstLoading, waiting => {
+  if (waiting) loading.value = true
+  else loadChannelData()
+}, { immediate: true })
 </script>

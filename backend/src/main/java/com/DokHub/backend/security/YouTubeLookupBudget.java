@@ -32,6 +32,26 @@ public class YouTubeLookupBudget {
         return fetch("channels", channelLimit, lookup);
     }
 
+    private final Semaphore summarySlot = new Semaphore(1);
+
+    @Value("${youtube.summary.lookups-per-six-hours:60}")
+    private int summaryLimit = 60;
+
+    public <T> T summary(Supplier<T> lookup) {
+        if (!summarySlot.tryAcquire()) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
+        }
+        try {
+            if (!budget.allow("summary", summaryLimit, Duration.ofHours(6))) {
+                SecurityEvent.YOUTUBE_LOOKUP_LIMIT.warn();
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
+            }
+            return lookup.get();
+        } finally {
+            summarySlot.release();
+        }
+    }
+
     public <T> T playlist(Supplier<T> lookup) {
         return fetch("playlists", playlistLimit, lookup);
     }

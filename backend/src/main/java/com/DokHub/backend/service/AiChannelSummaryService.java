@@ -37,8 +37,8 @@ public class AiChannelSummaryService {
         List<ChannelStat> channelStats = new ArrayList<>();
 
         for (ChannelEntity channel : channels) {
-            // 기간 통계가 채널당 3개로 잘리지 않도록 최대 25개의 최근 영상을 사용합니다.
-            List<VideoInfoDto> recentVideos = youTubeService.getChannelVideosCached(channel.getChannelId(), 25);
+            // 기간 통계가 채널당 5개로 잘리지 않도록 최대 25개의 최근 영상을 사용합니다.
+            List<VideoInfoDto> recentVideos = youTubeService.getSummaryVideos(channel.getChannelId());
             if (recentVideos == null) {
                 recentVideos = new ArrayList<>();
             }

@@ -1,5 +1,6 @@
 package com.DokHub.backend.controller;
 
+import com.DokHub.backend.dto.ChatHistoryItem;
 import com.DokHub.backend.security.RequestRateLimiter;
 import com.DokHub.backend.service.ChzzkChatService;
 import com.DokHub.backend.service.ChzzkLiveService;
@@ -35,10 +36,16 @@ public class ChzzkLiveController {
         return Map.of("livestatus", chzzkLiveService.isChannelLive() ? "on" : "off");
     }
 
+    @GetMapping(value = "/api/chat/history", params = "includeEmojis=true")
+    public List<ChatHistoryItem> getChatWithEmojis(HttpServletRequest request) {
+        enforceRateLimit("chat-history:", request, 30);
+        return chzzkChatService.getChatHistory();
+    }
+
     @GetMapping("/api/chat/history")
     public List<String> getChatHistory(HttpServletRequest request) {
         enforceRateLimit("chat-history:", request, 30);
-        return chzzkChatService.getChatHistory();
+        return chzzkChatService.getChatHistory().stream().map(ChatHistoryItem::content).toList();
     }
 
     private void enforceRateLimit(String prefix, HttpServletRequest request, int limit) {

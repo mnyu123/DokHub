@@ -6,8 +6,11 @@
       <YouTubeAttribution />
     </div>
 
+    <p v-if="loading" class="py-6 text-center">신규 클립을 불러오는 중입니다.</p>
+    <p v-else-if="!clips.length" class="py-6 text-center text-sm">표시할 신규 클립이 없습니다.</p>
+
     <!-- 내비 버튼 가시성 강화를 위한 래퍼 -->
-    <div class="clip-swiper group h-64 sm:h-80 py-2 sm:py-6">
+    <div v-else class="clip-swiper group h-64 sm:h-80 py-2 sm:py-6">
       <Swiper
         :modules="[Navigation, Pagination, A11y]"
         slides-per-view="auto"
@@ -15,11 +18,11 @@
         grabCursor
         navigation
         :pagination="{ clickable: true }"
-        :initial-slide="initialSlide"
+        :centered-slides-bounds="true"
         class="h-full"
       >
       <SwiperSlide
-        v-for="clip in sliderClips"
+        v-for="clip in clips"
         :key="clip.videoId"
         class="clip-slide mx-2 sm:mx-3 flex-shrink-0 overflow-hidden rounded-lg shadow-md"
       >
@@ -48,7 +51,6 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
 import api from '@/api'
 import { Swiper, SwiperSlide } from 'swiper/vue'
 import { Navigation, Pagination, A11y } from 'swiper/modules'
@@ -58,30 +60,7 @@ import 'swiper/css/pagination'
 import defaultImg from '@/assets/default_thumbnail.svg'
 import YouTubeAttribution from './YouTubeAttribution.vue'
 
-const emit = defineEmits(['loaded-video-ids'])
-const sliderClips = ref([])
-const initialSlide = window.matchMedia('(max-width: 639px)').matches ? 0 : 3
-
-async function fetchSliderClips() {
-  const { data } = await api.get('/api/channels/clip', { params: { page: 0, size: 7 } })
-
-  // 각 채널의 첫번째 recentVideos만 뽑기
-  sliderClips.value = data
-    .map(c => {
-      const v = c.recentVideos?.[0]
-      return v
-        ? {
-            videoId: v.videoId,
-      thumbnailUrl: v.thumbnailUrl,
-      channelName: c.channelName,
-      channelId: c.channelId,
-      videoTitle: v.videoTitle
-          }
-        : null
-    })
-    .filter(Boolean)
-  emit('loaded-video-ids', sliderClips.value.map(clip => clip.videoId))
-}
+defineProps({ clips: Array, loading: Boolean })
 
 async function trackSliderClick(clip) {
   try {
@@ -101,7 +80,7 @@ function getHighRes(url) {
   return url ? url.replace(/default\.jpg$/, 'maxresdefault.jpg') : defaultImg
 }
 
-onMounted(fetchSliderClips)
+
 </script>
 <style scoped>
 /* 래퍼에서 오버레이/버튼 스타일 제어 */

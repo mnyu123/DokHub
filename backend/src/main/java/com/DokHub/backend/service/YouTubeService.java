@@ -21,6 +21,9 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import java.util.stream.Collectors;
 
 @Service
@@ -30,6 +33,9 @@ public class YouTubeService {
     private final AtomicInteger currentKeyIndex = new AtomicInteger(0);
     private final RestTemplate restTemplate;
     private final YouTubeLookupBudget lookupBudget;
+
+    private final Cache<String, Boolean> failedSearches = Caffeine.newBuilder()
+            .maximumSize(256).expireAfterWrite(Duration.ofMinutes(1)).build();
 
     // 로컬 캐시는 크기와 보관 시간을 제한합니다.
     private final Cache<String, List<VideoInfoDto>> recentVideosCache = Caffeine.newBuilder()
@@ -195,7 +201,9 @@ public class YouTubeService {
         if (channelId == null || channelId.isEmpty()) {
             return Collections.emptyList();
         }
-        return recentVideosCache.get(channelId, this::fetchRecentVideosFromApi);
+        List<VideoInfoDto> items = recentVideosCache.get(channelId,
+                id -> loadVideos("recent:" + id, () -> fetchChannelVideosFromApi(id, 5)));
+        return items == null ? Collections.emptyList() : items;
     }
 
     /**
@@ -208,55 +216,31 @@ public class YouTubeService {
         return getRecentVideos(channelId);
     }
 
-    /**
-     * 실제 YouTube API를 호출하여 최근 비디오 목록을 가져오는 내부 메서드
-     */
-    private List<VideoInfoDto> fetchRecentVideosFromApi(String channelId) {
-        String url = "https://www.googleapis.com/youtube/v3/search"
-                + "?part=snippet"
-                + "&channelId=" + channelId
-                + "&maxResults=3"
-                + "&order=date"
-                + "&type=video"
-                + "&key=" + getCurrentApiKey();
-
-        try {
-            YouTubeSearchResponse response = restTemplate.getForObject(url, YouTubeSearchResponse.class);
-            return response.getItems().stream().map(item -> new VideoInfoDto(
-                    item.getId().getVideoId(),
-                    item.getSnippet().getTitle(),
-                    LocalDateTime.parse(item.getSnippet().getPublishedAt(), DateTimeFormatter.ISO_DATE_TIME),
-                    item.getSnippet().getThumbnails().getDefaultThumbnail().getUrl()
-            )).collect(Collectors.toList());
-        } catch (RestClientException e) {
-            if (e.getMessage() != null && e.getMessage().toLowerCase().contains("quota")) {
-                switchToNextApiKey();
-                try {
-                    url = "https://www.googleapis.com/youtube/v3/search"
-                            + "?part=snippet"
-                            + "&channelId=" + channelId
-                            + "&maxResults=3"
-                            + "&order=date"
-                            + "&type=video"
-                            + "&key=" + getCurrentApiKey();
-                    YouTubeSearchResponse response = restTemplate.getForObject(url, YouTubeSearchResponse.class);
-                    return response.getItems().stream().map(item -> new VideoInfoDto(
-                            item.getId().getVideoId(),
-                            item.getSnippet().getTitle(),
-                            LocalDateTime.parse(item.getSnippet().getPublishedAt(), DateTimeFormatter.ISO_DATE_TIME),
-                            item.getSnippet().getThumbnails().getDefaultThumbnail().getUrl()
-                    )).collect(Collectors.toList());
-                } catch (Exception ex) {
-                    return Collections.emptyList();
-                }
-            }
-            return Collections.emptyList();
+    // 정상적인 빈 목록은 캐시하고, 일시 실패는 1분만 재시도를 제한합니다.
+    private List<VideoInfoDto> loadVideos(String key, Supplier<List<VideoInfoDto>> fetch) {
+        if (failedSearches.getIfPresent(key) != null) {
+            return null;
         }
+        List<VideoInfoDto> items = fetch.get();
+        if (items == null) {
+            failedSearches.put(key, true);
+        }
+        return items;
     }
 
-    /**
-     * 실제 YouTube API를 호출하여 독케익 다시보기 목록을 가져오는 메소드
-     */
+    List<VideoInfoDto> getSummaryVideos(String channelId) {
+        if (channelId == null || channelId.isBlank()) {
+            return Collections.emptyList();
+        }
+        List<VideoInfoDto> items = channelVideosCache.get(channelId,
+                id -> loadVideos("channel:" + id, () -> lookupBudget.summary(() -> fetchChannelVideosFromApi(id, 25))));
+        if (items == null) {
+            // 장애를 활동이 없는 채널로 요약하여 캐싱하지 않습니다.
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        return items;
+    }
+
     private List<VideoInfoDto> fetchChannelVideosFromApi(String channelId, int maxResults) {
         String url = "https://www.googleapis.com/youtube/v3/search"
                 + "?part=snippet"
@@ -269,7 +253,7 @@ public class YouTubeService {
         try {
             YouTubeSearchResponse response = restTemplate.getForObject(url, YouTubeSearchResponse.class);
             if (response == null || response.getItems() == null) {
-                return Collections.emptyList();
+                return null;
             }
 
             return response.getItems().stream()
@@ -282,7 +266,7 @@ public class YouTubeService {
                     .collect(Collectors.toList());
 
         } catch (RestClientException e) {
-            if (e.getMessage() != null && e.getMessage().toLowerCase().contains("quota")) {
+            if (apiKeys.size() > 1 && e.getMessage() != null && e.getMessage().toLowerCase().contains("quota")) {
                 switchToNextApiKey();
                 try {
                     url = "https://www.googleapis.com/youtube/v3/search"
@@ -295,7 +279,7 @@ public class YouTubeService {
 
                     YouTubeSearchResponse response = restTemplate.getForObject(url, YouTubeSearchResponse.class);
                     if (response == null || response.getItems() == null) {
-                        return Collections.emptyList();
+                        return null;
                     }
 
                     return response.getItems().stream()
@@ -308,10 +292,10 @@ public class YouTubeService {
                             .collect(Collectors.toList());
 
                 } catch (Exception ex) {
-                    return Collections.emptyList();
+                    return null;
                 }
             }
-            return Collections.emptyList();
+            return null;
         }
     }
 
@@ -337,8 +321,8 @@ public class YouTubeService {
         int clamped = Math.max(1, Math.min(maxResults, 25));
         // Share one upstream result across all requested page sizes.
         List<VideoInfoDto> items = channelVideosCache.get(channelId,
-                id -> lookupBudget.channel(id, () -> fetchChannelVideosFromApi(id, 25)));
-        return items.stream().limit(clamped).toList();
+                id -> loadVideos("channel:" + id, () -> lookupBudget.channel(id, () -> fetchChannelVideosFromApi(id, 25))));
+        return items == null ? Collections.emptyList() : items.stream().limit(clamped).toList();
     }
 
     /**
@@ -421,6 +405,7 @@ public class YouTubeService {
     @Scheduled(fixedRate = 21600000) // 6시간 마다 실행
     @CacheEvict(value = "aiChannelSummary", allEntries = true)
     public void refreshCache() {
+        failedSearches.invalidateAll();
         recentVideosCache.invalidateAll();
         thumbnailsCache.invalidateAll();
         playlistItemsCache.invalidateAll(); // 재생목록 캐시 비우기 추가
@@ -432,6 +417,7 @@ public class YouTubeService {
      * 특정 채널의 '최근 영상' 캐시를 강제로 비우는 메서드
      */
     public void clearRecentVideosCache(String channelId) {
+        failedSearches.invalidate("recent:" + channelId);
         recentVideosCache.invalidate(channelId);
         log.info("[DOKHUB] 채널 최근 영상 캐시를 비웠습니다. channelId={}", channelId);
     }

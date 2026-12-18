@@ -55,6 +55,16 @@ public class ClickAnalyticsAgentService {
         }
     }
 
+    // 집계 시작일 자정은 포함하고, 이전 기록만 짧은 트랜잭션으로 정리합니다.
+    @Scheduled(initialDelay = 120000, fixedDelay = 600000)
+    public void deleteExpiredClicks() {
+        LocalDateTime cutoff = LocalDate.now().minusDays(DEFAULT_PERIOD_DAYS - 1L).atStartOfDay();
+        int deleted = videoClickLogRepository.deleteExpiredBatch(cutoff);
+        if (deleted > 0) {
+            log.info("[DOKHUB] Deleted {} expired clicks", deleted);
+        }
+    }
+
     private ClickAnalyticsResponse buildSnapshot(SnapshotKey key) {
         LocalDate today = LocalDate.now();
         LocalDate startDate = today.minusDays(key.periodDays() - 1L);
@@ -160,7 +170,7 @@ public class ClickAnalyticsAgentService {
     }
 
     private int safePeriod(int periodDays) {
-        return Math.max(1, Math.min(periodDays, 90));
+        return Math.max(1, Math.min(periodDays, DEFAULT_PERIOD_DAYS));
     }
 
     private int safeLimit(int limit) {

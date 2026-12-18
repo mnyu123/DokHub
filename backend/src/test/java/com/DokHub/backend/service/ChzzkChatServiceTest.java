@@ -59,6 +59,19 @@ class ChzzkChatServiceTest {
     }
 
     @Test
+    void hungCloseReleasesResourcesOnce() {
+        CompletableFuture<Void> closing = new CompletableFuture<>();
+        when(chat.closeAsync()).thenReturn(closing);
+        service.updateChatConnection(true);
+        verify(chat, timeout(2000)).connectAsync();
+        service.updateChatConnection(false);
+        verify(httpClient.dispatcher().executorService(), timeout(7500)).shutdown();
+        assertTrue(closing.isCompletedExceptionally());
+        verify(httpClient.connectionPool()).evictAll();
+        verify(httpClient.dispatcher().executorService()).shutdown();
+    }
+
+    @Test
     void livePollingDoesNotReplacePendingConnectionAndClosingReleasesClient() throws Exception {
         service.updateChatConnection(true);
         verify(chat, timeout(2000)).connectAsync();
