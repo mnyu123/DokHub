@@ -18,14 +18,12 @@ const headline = computed(() => {
 })
 
 const details = computed(() => {
+  if (!liveStatus.liveOn) return ''
   const parts = []
-  if (liveStatus.liveOn) {
-    if (liveStatus.category) parts.push(liveStatus.category)
-    if (liveStatus.viewerCount !== null) parts.push(`${liveStatus.viewerCount.toLocaleString('ko-KR')}명 시청 중`)
-    const elapsed = formatElapsed(liveStatus.startedAt, liveStatus.checkedAt)
-    if (elapsed) parts.push(elapsed)
-  }
-  if (liveStatus.followerCount !== null) parts.push(`팔로워 ${liveStatus.followerCount.toLocaleString('ko-KR')}명`)
+  if (liveStatus.category) parts.push(liveStatus.category)
+  if (liveStatus.viewerCount !== null) parts.push(`${liveStatus.viewerCount.toLocaleString('ko-KR')}명 시청 중`)
+  const elapsed = formatElapsed(liveStatus.startedAt, liveStatus.checkedAt)
+  if (elapsed) parts.push(elapsed)
   return parts.join(' · ')
 })
 
@@ -36,6 +34,7 @@ function formatElapsed(startedAt, now) {
   const start = Date.parse(/(Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}+09:00`)
   const minutes = Math.floor((now - start) / 60000)
   if (!Number.isFinite(minutes) || minutes < 0) return ''
-  return minutes < 60 ? `${minutes}분째 방송` : `${Math.floor(minutes / 60)}시간째 방송`
+  const hours = Math.floor(minutes / 60)
+  return `${hours ? `${hours}시간 ` : ''}${minutes % 60}분째 방송`
 }
 </script>

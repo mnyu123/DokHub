@@ -23,8 +23,6 @@ import java.nio.charset.StandardCharsets;
 public class ChzzkLiveService {
 
     private static final String BASE_CHZZK_API_URL = "https://openapi.chzzk.naver.com/open/v1/lives";
-    private static final String CHANNEL_API_URL = "https://openapi.chzzk.naver.com/open/v1/channels?channelIds=";
-    private static final long FOLLOWER_CACHE_MILLIS = 600_000L;
     private static final LiveInfo OFFLINE = new LiveInfo(false, null, null, null, null);
     private static final String TARGET_CHANNEL_ID = "b68af124ae2f1743a1dcbf5e2ab41e0b";
 
@@ -42,12 +40,8 @@ public class ChzzkLiveService {
     private final ChzzkChatService chzzkChatService;
     private final Object cacheLock = new Object();
 
-    private final Object followerLock = new Object();
-
     private volatile LiveInfo cachedInfo = OFFLINE;
     private volatile long cachedAt;
-    private volatile Integer cachedFollowerCount;
-    private volatile long followerCachedAt;
 
     public ChzzkLiveService(
             RestTemplate restTemplate,
@@ -61,7 +55,7 @@ public class ChzzkLiveService {
     public LiveStatusResponse getLiveStatus() {
         LiveInfo info = currentInfo();
         return new LiveStatusResponse(info.live() ? "on" : "off", info.title(), info.category(),
-                info.viewerCount(), info.startedAt(), getFollowerCount());
+                info.viewerCount(), info.startedAt());
     }
 
     public boolean isChannelLive() {
@@ -83,31 +77,6 @@ public class ChzzkLiveService {
             cachedAt = System.currentTimeMillis();
             chzzkChatService.updateChatConnection(cachedInfo.live());
             return cachedInfo;
-        }
-    }
-
-    private Integer getFollowerCount() {
-        if (!isConfigured() || System.currentTimeMillis() - followerCachedAt < FOLLOWER_CACHE_MILLIS) {
-            return cachedFollowerCount;
-        }
-        synchronized (followerLock) {
-            if (System.currentTimeMillis() - followerCachedAt < FOLLOWER_CACHE_MILLIS) {
-                return cachedFollowerCount;
-            }
-            try {
-                ResponseEntity<String> response = restTemplate.exchange(
-                        URI.create(CHANNEL_API_URL + TARGET_CHANNEL_ID), HttpMethod.GET, authorizedRequest(), String.class);
-                for (JsonNode item : objectMapper.readTree(response.getBody()).path("content").path("data")) {
-                    if (TARGET_CHANNEL_ID.equals(item.path("channelId").asText())) {
-                        cachedFollowerCount = intOrNull(item.path("followerCount"));
-                    }
-                }
-            } catch (Exception exception) {
-                log.warn("[DOKHUB] Chzzk 팔로워 수 조회 실패: {}", exception.getMessage());
-            }
-            // 실패해도 다음 주기까지 기다려 요청마다 재시도하지 않습니다.
-            followerCachedAt = System.currentTimeMillis();
-            return cachedFollowerCount;
         }
     }
 

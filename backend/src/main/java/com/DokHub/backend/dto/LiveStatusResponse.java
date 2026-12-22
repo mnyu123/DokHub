@@ -9,6 +9,5 @@ public record LiveStatusResponse(
         String title,
         String category,
         Integer viewerCount,
-        String startedAt,
-        Integer followerCount) {
+        String startedAt) {
 }

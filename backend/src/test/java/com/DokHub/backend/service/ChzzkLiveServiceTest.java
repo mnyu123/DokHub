@@ -45,7 +45,7 @@ class ChzzkLiveServiceTest {
     }
 
     @Test
-    void statusIncludesBroadcastDetailsAndKeepsThemWhenLookupsFail() throws Exception {
+    void statusIncludesBroadcastDetailsAndKeepsThemWhenLookupFails() throws Exception {
         RestTemplate template = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.bindTo(template).build();
         ObjectMapper mapper = new ObjectMapper();
@@ -55,28 +55,23 @@ class ChzzkLiveServiceTest {
         ReflectionTestUtils.setField(service, "clientSecret", "test");
         String id = "b68af124ae2f1743a1dcbf5e2ab41e0b";
         String lives = "https://openapi.chzzk.naver.com/open/v1/lives?size=20";
-        String channels = "https://openapi.chzzk.naver.com/open/v1/channels?channelIds=" + id;
         server.expect(requestTo(lives)).andRespond(withSuccess("{\"content\":{\"data\":[{\"channelId\":\"" + id
                 + "\",\"liveTitle\":\"제목\",\"liveCategoryValue\":null,\"concurrentUserCount\":12,"
                 + "\"openDate\":\"2026-12-20 19:08:49\"}]}}", MediaType.APPLICATION_JSON));
-        server.expect(requestTo(channels)).andRespond(withSuccess("{\"content\":{\"data\":[{\"channelId\":\"" + id
-                + "\",\"followerCount\":345}]}}", MediaType.APPLICATION_JSON));
         server.expect(requestTo(lives)).andRespond(withStatus(HttpStatus.UNAUTHORIZED));
-        server.expect(requestTo(channels)).andRespond(withStatus(HttpStatus.UNAUTHORIZED));
         server.expect(requestTo(lives)).andRespond(withSuccess(
                 "{\"content\":{\"data\":[],\"page\":{}}}", MediaType.APPLICATION_JSON));
 
-        LiveStatusResponse live = new LiveStatusResponse("on", "제목", null, 12, "2026-12-20 19:08:49", 345);
+        LiveStatusResponse live = new LiveStatusResponse("on", "제목", null, 12, "2026-12-20 19:08:49");
         assertEquals(live, service.getLiveStatus());
         assertEquals(live, service.getLiveStatus());
         assertFalse(mapper.writeValueAsString(live).contains("category"));
 
         ReflectionTestUtils.setField(service, "cachedAt", 0L);
-        ReflectionTestUtils.setField(service, "followerCachedAt", 0L);
         assertEquals(live, service.getLiveStatus());
 
         ReflectionTestUtils.setField(service, "cachedAt", 0L);
-        assertEquals(new LiveStatusResponse("off", null, null, null, null, 345), service.getLiveStatus());
+        assertEquals(new LiveStatusResponse("off", null, null, null, null), service.getLiveStatus());
         server.verify();
     }
 }
