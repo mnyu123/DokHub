@@ -3,6 +3,11 @@ import api from '@/api'
 
 export const liveStatus = reactive({
   liveOn: false,
+  title: null,
+  category: null,
+  viewerCount: null,
+  startedAt: null,
+  checkedAt: 0,
   initialized: false,
   loading: false
 })
@@ -17,6 +22,11 @@ export async function refreshLiveStatus() {
     .then(({ data }) => {
       const previous = liveStatus.liveOn
       liveStatus.liveOn = data?.livestatus === 'on'
+      liveStatus.title = data?.title ?? null
+      liveStatus.category = data?.category ?? null
+      liveStatus.viewerCount = data?.viewerCount ?? null
+      liveStatus.startedAt = data?.startedAt ?? null
+      liveStatus.checkedAt = Date.now()
       liveStatus.initialized = true
       return { liveOn: liveStatus.liveOn, started: !previous && liveStatus.liveOn }
     })

@@ -1,6 +1,7 @@
 package com.DokHub.backend.controller;
 
 import com.DokHub.backend.dto.ChatHistoryItem;
+import com.DokHub.backend.dto.LiveStatusResponse;
 import com.DokHub.backend.security.RequestRateLimiter;
 import com.DokHub.backend.service.ChzzkChatService;
 import com.DokHub.backend.service.ChzzkLiveService;
@@ -12,7 +13,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 
 @RestController
 public class ChzzkLiveController {
@@ -31,9 +31,9 @@ public class ChzzkLiveController {
     }
 
     @GetMapping("/api/live/status")
-    public Map<String, String> getLiveStatus(HttpServletRequest request) {
+    public LiveStatusResponse getLiveStatus(HttpServletRequest request) {
         enforceRateLimit("live-status:", request, 60);
-        return Map.of("livestatus", chzzkLiveService.isChannelLive() ? "on" : "off");
+        return chzzkLiveService.getLiveStatus();
     }
 
     @GetMapping(value = "/api/chat/history", params = "includeEmojis=true")

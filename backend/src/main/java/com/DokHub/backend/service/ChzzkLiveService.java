@@ -1,5 +1,6 @@
 package com.DokHub.backend.service;
 
+import com.DokHub.backend.dto.LiveStatusResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 public class ChzzkLiveService {
 
     private static final String BASE_CHZZK_API_URL = "https://openapi.chzzk.naver.com/open/v1/lives";
+    private static final LiveInfo OFFLINE = new LiveInfo(false, null, null, null, null);
     private static final String TARGET_CHANNEL_ID = "b68af124ae2f1743a1dcbf5e2ab41e0b";
 
     @Value("${chzzk.client.id:}")
@@ -38,7 +40,7 @@ public class ChzzkLiveService {
     private final ChzzkChatService chzzkChatService;
     private final Object cacheLock = new Object();
 
-    private volatile boolean cachedLive;
+    private volatile LiveInfo cachedInfo = OFFLINE;
     private volatile long cachedAt;
 
     public ChzzkLiveService(
@@ -50,34 +52,52 @@ public class ChzzkLiveService {
         this.chzzkChatService = chzzkChatService;
     }
 
+    public LiveStatusResponse getLiveStatus() {
+        LiveInfo info = currentInfo();
+        return new LiveStatusResponse(info.live() ? "on" : "off", info.title(), info.category(),
+                info.viewerCount(), info.startedAt());
+    }
+
     public boolean isChannelLive() {
+        return currentInfo().live();
+    }
+
+    private LiveInfo currentInfo() {
         long now = System.currentTimeMillis();
         if (now - cachedAt < cacheMillis) {
-            return cachedLive;
+            return cachedInfo;
         }
 
         synchronized (cacheLock) {
             now = System.currentTimeMillis();
             if (now - cachedAt < cacheMillis) {
-                return cachedLive;
+                return cachedInfo;
             }
-            cachedLive = fetchChannelLive();
+            cachedInfo = fetchLiveInfo();
             cachedAt = System.currentTimeMillis();
-            chzzkChatService.updateChatConnection(cachedLive);
-            return cachedLive;
+            chzzkChatService.updateChatConnection(cachedInfo.live());
+            return cachedInfo;
         }
     }
 
-    private boolean fetchChannelLive() {
-        if (!liveEnabled || isBlank(clientId) || isBlank(clientSecret)) {
-            return false;
+    private boolean isConfigured() {
+        return liveEnabled && !isBlank(clientId) && !isBlank(clientSecret);
+    }
+
+    private HttpEntity<Void> authorizedRequest() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.add("Client-Id", clientId);
+        headers.add("Client-Secret", clientSecret);
+        return new HttpEntity<>(headers);
+    }
+
+    private LiveInfo fetchLiveInfo() {
+        if (!isConfigured()) {
+            return OFFLINE;
         }
 
         try {
-            HttpHeaders headers = new HttpHeaders();
-            headers.add("Client-Id", clientId);
-            headers.add("Client-Secret", clientSecret);
-            HttpEntity<Void> entity = new HttpEntity<>(headers);
+            HttpEntity<Void> entity = authorizedRequest();
 
             String nextToken = null;
             for (int pageCount = 1; pageCount <= 100; pageCount++) {
@@ -93,7 +113,7 @@ public class ChzzkLiveService {
                     if (exception.getStatusCode() == HttpStatus.BAD_REQUEST
                             || exception.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS) {
                         log.warn("[DOKHUB] Chzzk 라이브 조회 중단(status={})", exception.getStatusCode());
-                        return cachedLive;
+                        return cachedInfo;
                     }
                     throw exception;
                 }
@@ -103,20 +123,35 @@ public class ChzzkLiveService {
                 if (data.isArray()) {
                     for (JsonNode item : data) {
                         if (TARGET_CHANNEL_ID.equals(item.path("channelId").asText())) {
-                            return true;
+                            return new LiveInfo(true, textOrNull(item.path("liveTitle")),
+                                    textOrNull(item.path("liveCategoryValue")),
+                                    intOrNull(item.path("concurrentUserCount")),
+                                    textOrNull(item.path("openDate")));
                         }
                     }
                 }
 
                 nextToken = content.path("page").path("next").asText(null);
                 if (isBlank(nextToken)) {
-                    return false;
+                    return OFFLINE;
                 }
             }
         } catch (Exception exception) {
             log.error("[DOKHUB] Chzzk 방송 상태 조회 실패", exception);
         }
-        return cachedLive;
+        return cachedInfo;
+    }
+
+    private static String textOrNull(JsonNode node) {
+        String value = node.asText("");
+        return node.isNull() || value.isBlank() ? null : value;
+    }
+
+    private static Integer intOrNull(JsonNode node) {
+        return node.isNumber() ? node.intValue() : null;
+    }
+
+    private record LiveInfo(boolean live, String title, String category, Integer viewerCount, String startedAt) {
     }
 
     private boolean isBlank(String value) {
